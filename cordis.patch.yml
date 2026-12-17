@@ -1,0 +1,4 @@
+- insert:
+    - id: desktop-pet
+      name: dsh-pet-chat
+      config: {}

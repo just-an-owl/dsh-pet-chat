@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Desktop pet",
+    "description": "Shows a configurable character in a transparent window above all apps when a chat turn finishes, asks a question, needs approval, fails, or waits for an answer.",
+    "detail": "docs/DETAIL.md"
+  }
+}
