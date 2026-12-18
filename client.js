@@ -192,8 +192,8 @@ window.__ModuleLoader__.load({
       return body
     }
 
-    async function apiGet(path) {
-      return readJson(await fetch(resolveApi(API + path), { headers: { accept: 'application/json' } }))
+    async function apiGet(path, signal) {
+      return readJson(await fetch(resolveApi(API + path), { headers: { accept: 'application/json' }, signal }))
     }
 
     async function apiPost(path, payload) {
@@ -217,49 +217,56 @@ window.__ModuleLoader__.load({
       hint: { fontSize: '12px', opacity: 0.75 },
       error: { color: 'var(--dsw-alias-text-danger, #c33)', fontSize: '12px' },
       grid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: '10px' },
-      thumb: { width: '100%', aspectRatio: '1 / 1', objectFit: 'contain', background: 'repeating-conic-gradient(rgba(127,127,127,.15) 0 25%, transparent 0 50%) 0 0 / 16px 16px', borderRadius: '8px' },
+      thumb: { width: '100%', aspectRatio: '1 / 1', overflow: 'hidden', background: 'repeating-conic-gradient(rgba(127,127,127,.15) 0 25%, transparent 0 50%) 0 0 / 16px 16px', borderRadius: '8px' },
+      preview: { display: 'block', width: '100%', height: '100%', objectFit: 'contain' },
       badge: { fontSize: '11px', opacity: 0.7, wordBreak: 'break-all' },
       signalRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', padding: '6px 0', borderTop: '1px dashed var(--dsw-alias-border, rgba(127,127,127,.25))' },
     }
 
-    /**
-     * Preview of one content-addressed asset. The route admits same-origin
-     * requests (Sec-Fetch-Site) and requests carrying the panel header, so the
-     * preview fetches the bytes itself and shows a blob URL; on browsers
-     * without Fetch Metadata that header is what still lets the preview work.
-     */
     function AssetThumb(props) {
+      const frame = useRef(null)
+      const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined')
+      useEffect(() => {
+        if (typeof IntersectionObserver === 'undefined') return
+        const observer = new IntersectionObserver(entries => {
+          setVisible(entries[entries.length - 1].isIntersecting)
+        }, { rootMargin: '160px' })
+        observer.observe(frame.current)
+        return () => observer.disconnect()
+      }, [])
+      // Reserve the space even when the preview releases its decoded image.
+      return h('div', { ref: frame, style: styles.thumb }, visible ? h(AssetPreview, props) : null)
+    }
+
+    function AssetPreview({ src, alt }) {
       const [url, setUrl] = useState(null)
       useEffect(() => {
-        let alive = true
-        let objectUrl = null
+        const controller = new AbortController()
+        let objectUrl
         const load = async () => {
           try {
-            const response = await fetch(props.src, {
+            // The panel header also works on browsers without Fetch Metadata.
+            const response = await fetch(src, {
               headers: { 'x-desktop-pet': '1' },
               cache: 'force-cache',
+              signal: controller.signal,
             })
             if (!response.ok) return
             const blob = await response.blob()
-            if (!alive) return
+            if (controller.signal.aborted) return
             objectUrl = URL.createObjectURL(blob)
             setUrl(objectUrl)
           } catch {
-            // Fall through to the plain image source.
+            if (!controller.signal.aborted) setUrl(src)
           }
         }
         void load()
         return () => {
-          alive = false
-          if (objectUrl !== null) URL.revokeObjectURL(objectUrl)
+          controller.abort()
+          if (objectUrl) URL.revokeObjectURL(objectUrl)
         }
-      }, [props.src])
-      return h('img', {
-        src: url ?? props.src,
-        alt: props.alt,
-        style: styles.thumb,
-        loading: 'lazy',
-      })
+      }, [src])
+      return url ? h('img', { src: url, alt, style: styles.preview }) : null
     }
 
     function Section(props) {
@@ -316,30 +323,32 @@ window.__ModuleLoader__.load({
 
     function usePanelData() {
       const [state, setState] = useState({ status: 'loading', data: null, assets: null, error: null })
-      const reload = useCallback(async () => {
+      const pending = useRef(null)
+      const reload = useCallback(async (catalog) => {
+        const request = new AbortController()
+        pending.current?.abort()
+        pending.current = request
         try {
-          const [data, assets] = await Promise.all([apiGet('/state'), apiGet('/assets')])
-          setState({ status: 'ready', data, assets, error: null })
+          const [data, assets] = await Promise.all([
+            apiGet('/state', request.signal),
+            catalog ?? apiGet('/assets', request.signal),
+          ])
+          if (!request.signal.aborted) setState({ status: 'ready', data, assets, error: null })
         } catch (error) {
-          setState(prev => ({ ...prev, status: prev.data ? 'ready' : 'error', error: String(error.message || error) }))
+          if (!request.signal.aborted) {
+            setState(prev => ({ ...prev, status: prev.data ? 'ready' : 'error', error: String(error.message || error) }))
+          }
+        } finally {
+          if (pending.current === request) pending.current = null
         }
       }, [])
       useEffect(() => {
-        let alive = true
-        const tick = async () => {
-          try {
-            const [data, assets] = await Promise.all([apiGet('/state'), apiGet('/assets')])
-            if (alive) setState({ status: 'ready', data, assets, error: null })
-          } catch (error) {
-            if (alive) {
-              setState(prev => ({ ...prev, status: prev.data ? 'ready' : 'error', error: String(error.message || error) }))
-            }
-          }
-        }
-        tick()
-        const timer = setInterval(tick, 3000)
-        return () => { alive = false; clearInterval(timer) }
-      }, [])
+        void reload()
+        const timer = setInterval(() => {
+          if (!pending.current) void reload()
+        }, 3000)
+        return () => { clearInterval(timer); pending.current?.abort() }
+      }, [reload])
       return { state, reload }
     }
 
@@ -413,7 +422,7 @@ window.__ModuleLoader__.load({
           })
           const body = await readJson(response)
           setNotice(body.duplicate === true ? t('msg.existing') : t('msg.uploaded'))
-          await reload()
+          await reload(body)
         } catch (err) {
           setError(`${t('err.upload')}: ${String(err.message || err)}`)
         } finally {
@@ -426,8 +435,8 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError(null)
         try {
-          await apiPost('/assets/delete', { id })
-          await reload()
+          const body = await apiPost('/assets/delete', { id })
+          await reload(body)
         } catch (err) {
           setError(String(err.message || err))
         } finally {
@@ -493,7 +502,7 @@ window.__ModuleLoader__.load({
       if (state.status === 'error') {
         return h('div', { style: styles.root },
           h(ErrorLine, { text: `${t('err.load')}: ${state.error ?? ''}` }),
-          h('button', { style: styles.button, onClick: reload }, t('label.retry')))
+          h('button', { style: styles.button, onClick: () => reload() }, t('label.retry')))
       }
 
       const status = state.data?.status ?? 'stopped'

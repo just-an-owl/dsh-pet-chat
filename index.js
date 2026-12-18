@@ -1,6 +1,6 @@
 /** Host plugin entry for Desktop Pet. */
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, openAsBlob } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
@@ -283,7 +283,10 @@ export async function apply(ctx, configArg) {
 
   const detector = new AttentionDetector({
     emitSignal: signal => handleSignal(signal),
-    resolve: (sessionId, selector, options) => bufferResolver(() => policy.signalResolved(sessionId, selector)),
+    resolve: (sessionId, selector) => bufferResolver(() => {
+      if (selector.callId !== undefined) state.questionActive.delete(`${sessionId}:${selector.callId}`)
+      policy.signalResolved(sessionId, selector)
+    }),
     updateType: (sessionId, callId, type) => bufferResolver(() => policy.signalTypeChanged(sessionId, callId, type)),
     onAbort: (sessionId, turn) => bufferResolver(() => policy.abort(sessionId, turn)),
     readTitle: session => {
@@ -346,6 +349,9 @@ export async function apply(ctx, configArg) {
   const onSessionDisposed = (session) => {
     detector.disposeSession(session.id)
     policy.sessionDisposed(session.id)
+    for (const [key, info] of state.questionActive) {
+      if (info.sessionId === session.id) state.questionActive.delete(key)
+    }
   }
   const onAgentError = (payload) => {
     if (!config.enabled) return
@@ -374,7 +380,7 @@ export async function apply(ctx, configArg) {
             if (key !== 'userQuestions') return
             try {
               const active = new Map((value?.active ?? []).map(item => [item.callId, item.state]))
-              for (const [scopeKey, info] of [...state.questionActive]) {
+              for (const [scopeKey, info] of state.questionActive) {
                 if (info.sessionId !== session.id) continue
                 const stateView = active.get(info.callId)
                 if (stateView === undefined) {
@@ -559,14 +565,10 @@ export async function apply(ctx, configArg) {
   // ------------------------------------------------------------- host service
 
   const assetView = () => {
-    const snapshot = assetStore.snapshot()
-    const assets = {}
-    for (const [id, asset] of Object.entries(snapshot.assets)) {
-      assets[id] = {
-        ...asset,
-        name: snapshot.names[id] ?? '',
-        url: `/api/desktop-pet/asset?id=${id}`,
-      }
+    const { assets, names } = assetStore.snapshot()
+    for (const id in assets) {
+      assets[id].name = names[id] ?? ''
+      assets[id].url = `/api/desktop-pet/asset?id=${id}`
     }
     return { assets, bindings: cloneJson(config.bindings), mimeTypes: ['image/png', 'image/jpeg', 'image/gif'] }
   }
@@ -606,12 +608,12 @@ export async function apply(ctx, configArg) {
         if (pick?.assetId === id) state.pickCache.delete(signalId)
       }
     },
-    getAssetBytes(id) {
+    async openAsset(id) {
       const asset = assetStore.assets[id]
       if (asset === undefined) return undefined
       try {
-        const bytes = readFileSync(assetStore.assetPath(id))
-        return { bytes, mime: asset.mime }
+        // File-backed: HEAD only needs metadata, GET reads as the response drains.
+        return await openAsBlob(assetStore.assetPath(id), { type: asset.mime })
       } catch {
         return undefined
       }

@@ -5,7 +5,7 @@ English | [Русский](README.md)
 Desktop Pet is a Windows plugin for DeepSeek Harness Web. It shows a character in a transparent window above other apps without taking focus. The character appears when an agent finishes a turn, asks a question, requests approval, reports an error, or waits for your reply.
 
 > [!IMPORTANT]
-> **The current version can use substantial memory even when the character is hidden.** In one test, the overlay process used about **215 MiB** at startup and **331 MiB** after 20 show/hide cycles alternating between two 832×1216 PNGs. These are working set measurements from one machine, not a typical range or an upper limit. They exclude memory used by the host and browser.
+> **The overlay can use substantial memory even when the character is hidden.** Uploading and previewing images also uses memory in the host and browser.
 
 ## What affects memory use
 
@@ -13,13 +13,13 @@ The overlay runs in a separate Windows PowerShell process that uses WPF. By defa
 
 The images you upload also affect memory use:
 
-- **Resolution.** The overlay decodes images at their original resolution. Even a small PNG file can take up considerable memory: a single 32-bit copy of a 2048×2048 image takes 16 MiB.
+- **Resolution.** The overlay limits the size of decoded still images to fit the window at the current Windows display scaling. Large originals can still cause temporary memory spikes during decoding.
 - **Animation.** The overlay holds GIF frames or the original sprite sheet in memory during playback. Larger frames and longer animations can increase memory use.
-- **Gallery size.** When you open the settings panel, it requests the original images for previews. A large collection can increase memory use in both the browser and the host, even if only one character appears on the desktop.
+- **Gallery.** The settings panel loads original images for previews as you scroll. Several large images on screen can increase browser memory use.
 
 ### How to reduce memory use
 
-1. Resize images before uploading them. For example, a 300 DIP window at 150% Windows display scaling needs about 450 pixels on the image’s longest side. Making the window smaller in settings does not reduce the resolution at which the overlay decodes the image.
+1. Resize images before uploading them. For example, a 300 DIP window at 150% Windows display scaling needs about 450 pixels on the image’s longest side.
 2. Use a still PNG if you don’t need animation. For GIFs, reduce the frame count and resolution where possible.
 3. If you rarely need notifications, turn off **Start overlay in advance** and save your settings. The next time the plugin starts, it will wait until the first notification or test to launch the overlay. The first appearance may take longer. Changing this setting does not stop an overlay that is already running.
 

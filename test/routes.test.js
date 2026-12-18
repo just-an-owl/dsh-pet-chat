@@ -11,7 +11,7 @@ function fakeHost(overrides = {}) {
     assetView: () => ({ assets: {}, bindings: {}, mimeTypes: [] }),
     async uploadAsset() { return {} },
     async deleteAsset() {},
-    getAssetBytes() { return undefined },
+    openAsset() { return undefined },
     async updateConfig(next) { calls.configs.push(next) },
     presence() {},
     testShow(type) { calls.test.push(type); return { ok: true, id: 'test-1' } },
@@ -97,7 +97,7 @@ test('mutating routes reject requests without the panel header', async () => {
 test('asset GET rejects cross-site hotlinks and requires nosniff/immutable headers', async () => {
   const id = 'a'.repeat(64)
   const { host } = fakeHost({
-    getAssetBytes: () => ({ bytes: new Uint8Array([1, 2, 3]), mime: 'image/png' }),
+    openAsset: async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }),
   })
   const routes = buildRoutes(host)
   const cross = await routes.exact['/api/desktop-pet/asset'](new Request(`http://127.0.0.1:3080/api/desktop-pet/asset?id=${id}`, {
@@ -111,6 +111,14 @@ test('asset GET rejects cross-site hotlinks and requires nosniff/immutable heade
   assert.equal(missing.status, 200)
   assert.equal(missing.headers.get('cache-control'), 'private, max-age=31536000, immutable')
   assert.equal(missing.headers.get('x-content-type-options'), 'nosniff')
+  assert.deepEqual(await missing.bytes(), new Uint8Array([1, 2, 3]))
+
+  const head = await routes.exact['/api/desktop-pet/asset'](new Request(`http://127.0.0.1:3080/api/desktop-pet/asset?id=${id}`, {
+    method: 'HEAD', headers: { 'sec-fetch-site': 'same-origin' },
+  }))
+  assert.equal(head.status, 200)
+  assert.equal(head.headers.get('content-type'), 'image/png')
+  assert.equal(head.body, null)
 
   const oldBrowser = await routes.exact['/api/desktop-pet/asset'](new Request(`http://127.0.0.1:3080/api/desktop-pet/asset?id=${id}`, {
     headers: { 'x-desktop-pet': '1' },

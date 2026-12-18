@@ -187,16 +187,15 @@ export function buildRoutes(host) {
     }
     const id = new URL(request.url).searchParams.get('id') ?? ''
     if (!/^[a-f0-9]{64}$/.test(id)) return json({ ok: false, error: 'asset not found' }, 404)
-    const asset = host.getAssetBytes(id)
+    const asset = await host.openAsset(id)
     if (asset === undefined) return json({ ok: false, error: 'asset not found' }, 404)
     const headers = {
-      'content-type': asset.mime,
+      'content-type': asset.type,
       'cache-control': 'private, max-age=31536000, immutable',
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
     }
-    if (request.method === 'HEAD') return new Response(null, { status: 200, headers })
-    return new Response(asset.bytes, { status: 200, headers })
+    return new Response(request.method === 'HEAD' ? null : asset, { status: 200, headers })
   }
 
   const prefix = async (request) => {

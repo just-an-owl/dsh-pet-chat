@@ -147,6 +147,22 @@ test('click rules: waiting hides but stays active; approval click does not resol
   assert.equal(policy.entries.has('s1:t1:finished'), false)
 })
 
+test('click debounce follows a signal across preemption, not its replacement', () => {
+  const { policy, calls, setNow } = makePolicy({ dismiss: { mode: 'auto', seconds: 1 } })
+  policy.signalUpserted(sig('finished', 'f'))
+  policy.handleOverlayEvent({ event: 'clicked', id: 'f' })
+  policy.signalUpserted(sig('approval', 'a', { approvalId: 'ap1' }))
+  policy.handleOverlayEvent({ event: 'clicked', id: 'a' })
+  setNow(1000)
+  policy.signalResolved('s1', { type: 'approval', approvalId: 'ap1' })
+  assert.equal(policy.current.entry.id, 'f')
+  policy.handleOverlayEvent({ event: 'clicked', id: 'f' })
+  assert.deepEqual(calls.click.map(entry => entry.id), ['f', 'a'])
+  setNow(1500)
+  policy.handleOverlayEvent({ event: 'clicked', id: 'f' })
+  assert.deepEqual(calls.click.map(entry => entry.id), ['f', 'a', 'f'])
+})
+
 test('preemption returns the current non-blocking signal to the queue', () => {
   const { policy, calls } = makePolicy({ suppressWhenFocused: false })
   policy.signalUpserted(sig('waiting', 'w', { callId: 'c1' }))

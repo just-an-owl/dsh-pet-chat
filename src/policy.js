@@ -37,7 +37,6 @@ export class NotificationPolicy {
     this.tombstones = new Map()
     this.current = null
     this.presence = new Map()
-    this.lastClickAt = new Map()
     this.rotateCandidates = 0
     this.pickCounters = new Map()
     this.enabled = config.enabled !== false
@@ -104,13 +103,13 @@ export class NotificationPolicy {
   /** Whether the session has a live suppressing presence record. */
 
   purgePresence(now = this.now()) {
-    for (const [clientId, record] of [...this.presence]) {
+    for (const [clientId, record] of this.presence) {
       if (now - record.updatedAt > LIMITS.presenceTtlMs) this.presence.delete(clientId)
     }
   }
 
   purgeTombstones(now = this.now()) {
-    for (const [key, record] of [...this.tombstones]) {
+    for (const [key, record] of this.tombstones) {
       if (now - record.at > LIMITS.tombstoneTtlMs) this.tombstones.delete(key)
     }
   }
@@ -325,10 +324,10 @@ export class NotificationPolicy {
     for (const entry of [...this.entries.values()]) {
       if (entry.sessionId === sessionId) this.removeEntry(entry, 'session-disposed')
     }
-    for (const [key, record] of [...this.tombstones]) {
+    for (const [key, record] of this.tombstones) {
       if (record.sessionId === sessionId) this.tombstones.delete(key)
     }
-    for (const [clientId, record] of [...this.presence]) {
+    for (const [clientId, record] of this.presence) {
       if (record.sessionId === sessionId) this.presence.delete(clientId)
     }
     this.tick(this.now())
@@ -480,9 +479,9 @@ export class NotificationPolicy {
       const current = this.current
       if (current === null || current.entry === undefined || current.entry.id !== event.id) return
       if (current.test === true) return
-      const last = this.lastClickAt.get(event.id)
+      const last = current.entry.lastClickAt
       if (last !== undefined && now - last < 1500) return
-      this.lastClickAt.set(event.id, now)
+      current.entry.lastClickAt = now
       this.effects.click(current.entry)
       return
     }
@@ -557,7 +556,6 @@ export class NotificationPolicy {
     }
     this.entries.clear()
     this.tombstones.clear()
-    this.lastClickAt.clear()
   }
 
   testShow(type) {
@@ -659,7 +657,7 @@ export class NotificationPolicy {
     this.purgePresence(now)
     this.purgeTombstones(now)
     // Queue TTL for non-blocking entries (from first enqueue, never moved).
-    for (const entry of [...this.entries.values()]) {
+    for (const entry of this.entries.values()) {
       if (BLOCKING_TYPES.has(entry.type)) continue
       if (now - entry.enqueuedAt > this.config.queueTtlSeconds * 1000) {
         this.removeEntry(entry, 'ttl')

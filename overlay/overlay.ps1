@@ -99,6 +99,7 @@ try {
   Add-Type -AssemblyName System.Xaml -ErrorAction Stop
   Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
   Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+  [System.Windows.Media.RenderOptions]::ProcessRenderMode = [System.Windows.Interop.RenderMode]::SoftwareOnly
 } catch {
   Exit-Now 4 ('WPF assemblies unavailable: ' + $_.Exception.Message)
 }
@@ -113,6 +114,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
 public static class DesktopPetProtocol
@@ -131,51 +134,29 @@ public static class DesktopPetProtocol
   private static Thread reader;
   private static readonly object KillLock = new object();
   public static volatile bool Clickable;
-  public static byte[] HitMask;
-  public static int HitMaskW;
-  public static int HitMaskH;
+  private static BitmapSource hitFrame;
+  private static readonly byte[] pixel = new byte[4];
 
   [DllImport("user32.dll", SetLastError = true)]
   private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
   [StructLayout(LayoutKind.Sequential)]
   private struct RECT { public int Left, Top, Right, Bottom; }
 
-  public static void SetClickable(bool clickable) { Clickable = clickable; }
+  // Accessed only on the dispatcher thread. Sample the pointer position on
+  // demand instead of copying every pixel of every animation frame.
+  public static void SetHitFrame(BitmapSource frame) { hitFrame = frame; }
 
-  /** Build a downsampled alpha mask (<=128px) from a WPF bitmap. */
-  public static void SetHitMaskFromBitmap(System.Windows.Media.Imaging.BitmapSource bitmap, byte threshold)
+  private static IntPtr HitTest(double x, double y)
   {
     try
     {
-      if (bitmap == null) { HitMask = null; HitMaskW = 0; HitMaskH = 0; return; }
-      System.Windows.Media.Imaging.BitmapSource source = bitmap;
-      if (bitmap.Format != System.Windows.Media.PixelFormats.Bgra32)
-        source = new System.Windows.Media.Imaging.FormatConvertedBitmap(bitmap, System.Windows.Media.PixelFormats.Bgra32, null, 0);
-      int w = source.PixelWidth;
-      int h = source.PixelHeight;
-      if (w <= 0 || h <= 0) { HitMask = null; return; }
-      if ((long)w * h > 16000000L) { HitMask = null; HitMaskW = 0; HitMaskH = 0; return; }
-      int stride = w * 4;
-      byte[] pixels = new byte[stride * h];
-      source.CopyPixels(pixels, stride, 0);
-      double scale = Math.Min(1.0, 128.0 / Math.Max(w, h));
-      int mw = Math.Max(1, (int)Math.Ceiling(w * scale));
-      int mh = Math.Max(1, (int)Math.Ceiling(h * scale));
-      byte[] mask = new byte[mw * mh];
-      for (int my = 0; my < mh; my++)
-      {
-        int sy = Math.Min(h - 1, (int)Math.Floor(my / scale));
-        for (int mx = 0; mx < mw; mx++)
-        {
-          int sx = Math.Min(w - 1, (int)Math.Floor(mx / scale));
-          mask[my * mw + mx] = pixels[sy * stride + sx * 4 + 3] >= threshold ? (byte)1 : (byte)0;
-        }
-      }
-      HitMaskW = mw;
-      HitMaskH = mh;
-      HitMask = mask;
+      if (hitFrame.Format != PixelFormats.Bgra32 && hitFrame.Format != PixelFormats.Pbgra32)
+        hitFrame = new FormatConvertedBitmap(hitFrame, PixelFormats.Bgra32, null, 0);
+      var rect = new System.Windows.Int32Rect((int)(x * hitFrame.PixelWidth), (int)(y * hitFrame.PixelHeight), 1, 1);
+      hitFrame.CopyPixels(rect, pixel, 4, 0);
+      return pixel[3] >= 32 ? (IntPtr)1 : (IntPtr)(-1);
     }
-    catch { HitMask = null; HitMaskW = 0; HitMaskH = 0; }
+    catch { return (IntPtr)(-1); }
   }
 
   private static System.Windows.Interop.HwndSource hookSource;
@@ -218,11 +199,7 @@ public static class DesktopPetProtocol
     if (msg == WM_NCHITTEST)
     {
       handled = true;
-      if (!Clickable) return (IntPtr)(-1); // HTTRANSPARENT
-      byte[] mask = HitMask;
-      int mw = HitMaskW;
-      int mh = HitMaskH;
-      if (mask == null || mw <= 0 || mh <= 0) return (IntPtr)1; // HTCLIENT
+      if (!Clickable || hitFrame == null) return (IntPtr)(-1); // HTTRANSPARENT
       long raw = lParam.ToInt64();
       int sx = (short)(raw & 0xFFFF);
       int sy = (short)((raw >> 16) & 0xFFFF);
@@ -233,7 +210,7 @@ public static class DesktopPetProtocol
       if (w <= 0 || h <= 0) return (IntPtr)1;
       // Image is Stretch=Uniform inside the square window: map through the
       // letterboxed content rect, not the whole window.
-      double aspect = (double)mw / mh;
+      double aspect = hitFrame.Width / hitFrame.Height;
       double dispW, dispH;
       if ((double)w / h > aspect) { dispH = h; dispW = h * aspect; }
       else { dispW = w; dispH = w / aspect; }
@@ -242,10 +219,7 @@ public static class DesktopPetProtocol
       double relX = sx - rect.Left - offX;
       double relY = sy - rect.Top - offY;
       if (relX < 0 || relY < 0 || relX >= dispW || relY >= dispH) return (IntPtr)(-1);
-      int mx = (int)(relX / dispW * mw);
-      int my = (int)(relY / dispH * mh);
-      if (mx < 0 || my < 0 || mx >= mw || my >= mh) return (IntPtr)(-1);
-      return mask[my * mw + mx] != 0 ? (IntPtr)1 : (IntPtr)(-1);
+      return HitTest(relX / dispW, relY / dispH);
     }
     return IntPtr.Zero;
   }
@@ -515,29 +489,43 @@ $script:config = @{
 }
 $script:currentShow = $null
 $script:currentShowId = $null
-$script:currentImage = $null
+$script:pixelSize = 0
 $script:frameTimer = $null
 $script:dismissTimer = $null
 $script:frames = @()
 $script:frameIndex = 0
 $script:animationKind = 'static'
-$script:lastClick = @{}
 $script:topmostTimer = $null
 $script:window = $null
 $script:imageControl = $null
 $script:hwnd = [IntPtr]::Zero
-$script:hitMask = $null
-$script:hitMaskW = 0
-$script:hitMaskH = 0
-$script:placeholderPath = $null
 
 $scriptExeDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:placeholderPath = Join-Path $scriptExeDir 'placeholder.png'
 
-function Load-Bitmap([string]$path) {
+function Load-Bitmap([string]$path, [int]$maxSide = 0) {
   if (-not (Test-AllowedPath $path)) { throw 'path is outside allowed roots' }
   $stream = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
   try {
+    if ($maxSide -gt 0) {
+      # Probe dimensions without caching the original pixels. Decode along
+      # the longer side to fit Stretch=Uniform, never enlarging small assets.
+      $info = [System.Windows.Media.Imaging.BitmapFrame]::Create(
+        $stream, [System.Windows.Media.Imaging.BitmapCreateOptions]::DelayCreation,
+        [System.Windows.Media.Imaging.BitmapCacheOption]::None)
+      $width = $info.PixelWidth
+      $height = $info.PixelHeight
+      $stream.Position = 0
+      $image = New-Object System.Windows.Media.Imaging.BitmapImage
+      $image.BeginInit()
+      $image.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+      $image.StreamSource = $stream
+      if ($width -ge $height -and $width -gt $maxSide) { $image.DecodePixelWidth = $maxSide }
+      elseif ($height -gt $maxSide) { $image.DecodePixelHeight = $maxSide }
+      $image.EndInit()
+      $image.Freeze()
+      return $image
+    }
     $decoder = [System.Windows.Media.Imaging.BitmapDecoder]::Create(
       $stream,
       [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat,
@@ -558,10 +546,11 @@ function Load-Gif([string]$path) {
       $stream,
       [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat,
       [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
-    $frames = @()
-    $delays = @()
+    $frames = [System.Windows.Media.Imaging.BitmapSource[]]::new($decoder.Frames.Count)
+    $delays = [double[]]::new($decoder.Frames.Count)
     $totalPixels = 0L
-    foreach ($frame in $decoder.Frames) {
+    for ($i = 0; $i -lt $frames.Length; $i++) {
+      $frame = $decoder.Frames[$i]
       $delay = 0.1
       try {
         $meta = $frame.Metadata
@@ -572,11 +561,10 @@ function Load-Gif([string]$path) {
           }
         }
       } catch {}
-      $copy = [System.Windows.Media.Imaging.BitmapFrame]::Create($frame)
-      if (-not $copy.IsFrozen) { $copy.Freeze() }
-      $frames += $copy
-      $delays += $delay
-      $totalPixels += [int64]$copy.PixelWidth * [int64]$copy.PixelHeight
+      if (-not $frame.IsFrozen) { $frame.Freeze() }
+      $frames[$i] = $frame
+      $delays[$i] = $delay
+      $totalPixels += [int64]$frame.PixelWidth * [int64]$frame.PixelHeight
       if ($totalPixels -gt 64000000) { throw 'decode budget exceeded' }
     }
     return @{ frames = $frames; delays = $delays }
@@ -585,21 +573,15 @@ function Load-Gif([string]$path) {
   }
 }
 
-function Get-BitmapFromFile([string]$path, [string]$kind) {
-  if ($kind -eq 'gif') {
-    $gif = Load-Gif $path
-    return @{ frames = $gif.frames; delays = $gif.delays; kind = 'gif' }
-  }
-  $bmp = Load-Bitmap $path
-  return @{ frames = @($bmp); delays = @(); kind = 'static' }
-}
-
 function Stop-Animation {
   if ($null -ne $script:frameTimer) {
     try { $script:frameTimer.Stop() } catch {}
     $script:frameTimer = $null
   }
+  [DesktopPetProtocol]::SetHitFrame($null)
+  $script:imageControl.Source = $null
   $script:frames = @()
+  $script:delays = @()
   $script:frameIndex = 0
 }
 
@@ -608,18 +590,17 @@ function Set-Frame([int]$index) {
   if ($index -lt 0 -or $index -ge $script:frames.Count) { $index = 0 }
   $script:frameIndex = $index
   $script:imageControl.Source = $script:frames[$index]
-  Update-HitMask $script:frames[$index]
+  if ([DesktopPetProtocol]::Clickable) { [DesktopPetProtocol]::SetHitFrame($script:frames[$index]) }
 }
 
-function Start-Animation($asset, $animation) {
+function Start-Animation([string]$path, $animation) {
   Stop-Animation
   $kind = 'static'
   if ($animation) { $kind = [string]$animation.kind }
   $script:animationKind = $kind
-  $path = $asset.path
   try {
     if ($kind -eq 'gif') {
-      $loaded = Get-BitmapFromFile $path 'gif'
+      $loaded = Load-Gif $path
       $script:frames = $loaded.frames
       $script:delays = $loaded.delays
     } elseif ($kind -eq 'sprite') {
@@ -628,16 +609,14 @@ function Start-Animation($asset, $animation) {
       $fh = [int]$animation.frameHeight
       $count = [int]$animation.frameCount
       $fps = [double]$animation.fps
-      $frames = @()
+      $frames = [System.Windows.Media.Imaging.BitmapSource[]]::new($count)
       for ($i = 0; $i -lt $count; $i++) {
         $rect = New-Object System.Windows.Int32Rect(($i * $fw), 0, $fw, $fh)
         $cropped = New-Object System.Windows.Media.Imaging.CroppedBitmap($bmp, $rect)
         if (-not $cropped.IsFrozen) { $cropped.Freeze() }
-        $frames += $cropped
+        $frames[$i] = $cropped
       }
       $script:frames = $frames
-      $script:delays = @()
-      $script:spriteFps = $fps
       $script:frameTimer = New-Object System.Windows.Threading.DispatcherTimer
       $script:frameTimer.Interval = [TimeSpan]::FromSeconds(1.0 / [Math]::Max(1.0, $fps))
       $script:frameTimer.Add_Tick({
@@ -649,7 +628,7 @@ function Start-Animation($asset, $animation) {
       Set-Frame 0
       return
     } else {
-      $bmp = Load-Bitmap $path
+      $bmp = Load-Bitmap $path $script:pixelSize
       $script:frames = @($bmp)
     }
   } catch {
@@ -685,18 +664,6 @@ function Start-Animation($asset, $animation) {
       $script:frameTimer.Interval = [TimeSpan]::FromMilliseconds([Math]::Max(20, [int]($d * 1000)))
     })
     $script:frameTimer.Start()
-  }
-}
-
-function Update-HitMask($bitmap) {
-  if ($null -eq $bitmap) {
-    [DesktopPetProtocol]::HitMask = $null
-    return
-  }
-  try {
-    [DesktopPetProtocol]::SetHitMaskFromBitmap($bitmap, 32)
-  } catch {
-    [DesktopPetProtocol]::HitMask = $null
   }
 }
 
@@ -753,12 +720,13 @@ function Get-Bounds($position) {
   if ($corner -eq 'bottom-left') { $left = $wa.Left + $pxMargin }
   elseif ($corner -eq 'top-right') { $top = $wa.Top + $pxMargin }
   elseif ($corner -eq 'top-left') { $left = $wa.Left + $pxMargin; $top = $wa.Top + $pxMargin }
-  return @{ left = ($left / $scale); top = ($top / $scale); width = $size; height = $size }
+  return @{ left = ($left / $scale); top = ($top / $scale); width = $size; height = $size; pixelSize = $pxSize }
 }
 
 function Move-Window($position) {
   if ($null -eq $script:window) { return }
   $b = Get-Bounds $position
+  $script:pixelSize = $b.pixelSize
   $script:window.Left = $b.left
   $script:window.Top = $b.top
   $script:window.Width = $b.width
@@ -766,7 +734,9 @@ function Move-Window($position) {
 }
 
 function Apply-Clickable([bool]$clickable) {
-  [DesktopPetProtocol]::SetClickable($clickable)
+  [DesktopPetProtocol]::Clickable = $clickable
+  if ($clickable) { [DesktopPetProtocol]::SetHitFrame($script:imageControl.Source) }
+  else { [DesktopPetProtocol]::SetHitFrame($null) }
   if ($script:hwnd -eq [IntPtr]::Zero) { return }
   $GWL_EXSTYLE = -20
   $WS_EX_TRANSPARENT = 0x20
@@ -805,7 +775,6 @@ function Start-DismissTimer([double]$seconds, [string]$id) {
 function Hide-Window {
   Stop-DismissTimer
   Stop-Animation
-  if ($null -ne $script:imageControl) { $script:imageControl.Source = $null }
   $script:currentShow = $null
   $script:currentShowId = $null
   if ($null -ne $script:window) {
@@ -816,7 +785,6 @@ function Hide-Window {
 function Show-For($cmd) {
   $id = [string]$cmd.id
   $prevId = $script:currentShowId
-  $prevShow = $script:currentShow
   Stop-DismissTimer
   $reason = 'preempt'
   if ($cmd.reason) { $reason = [string]$cmd.reason }
@@ -824,30 +792,18 @@ function Show-For($cmd) {
     $dismissReason = 'replaced'
     if ($reason -eq 'rotation') { $dismissReason = 'rotated' }
     Send-Event 'dismissed' @{ id = $prevId; reason = $dismissReason }
-  }  if (-not $cmd.assetPath -or -not (Test-AllowedPath ([string]$cmd.assetPath))) {
+  }
+  if (-not $cmd.assetPath -or -not (Test-AllowedPath ([string]$cmd.assetPath))) {
     Send-Error 'BAD_PATH' 'asset path is not allowed'
     $path = $script:placeholderPath
   } else {
     $path = [string]$cmd.assetPath
   }
-  $animation = @{ kind = 'static' }
-  if ($cmd.animation) { $animation = @{ kind = [string]$cmd.animation.kind } }
-  if ($cmd.animation -and $cmd.animation.kind -eq 'sprite') {
-    $animation = @{
-      kind = 'sprite'
-      frameWidth = [int]$cmd.animation.frameWidth
-      frameHeight = [int]$cmd.animation.frameHeight
-      frameCount = [int]$cmd.animation.frameCount
-      fps = [double]$cmd.animation.fps
-      }
-  }
   $script:currentShow = $cmd
   $script:currentShowId = $id
-  Start-Animation @{ path = $path } $animation
   Move-Window $cmd.position
-  $clickable = $false
-  if ($cmd.clickable -eq $true) { $clickable = $true }
-  Apply-Clickable $clickable
+  Apply-Clickable ($cmd.clickable -eq $true)
+  Start-Animation $path $cmd.animation
   $script:window.Visibility = 'Visible'
   if ($script:window.Visibility -eq 'Visible') {
     # Ensure topmost without activating.
@@ -916,7 +872,11 @@ function Handle-Command([string]$line) {
         if ($null -ne $cmd.position.monitor) { $script:config.monitor = [string]$cmd.position.monitor }
         if ($null -ne $cmd.position.margin) { $script:config.margin = [double]$cmd.position.margin }
         if ($null -ne $cmd.position.size) { $script:config.size = [double]$cmd.position.size }
+        $oldSize = $script:pixelSize
         Move-Window $cmd.position
+        if ($script:currentShow -and $script:animationKind -eq 'static' -and $oldSize -ne $script:pixelSize) {
+          Start-Animation $script:currentShow.assetPath $script:currentShow.animation
+        }
       }
       if ($cmd.clickable -ne $null) { Apply-Clickable ($cmd.clickable -eq $true) }
     }
@@ -975,17 +935,9 @@ $script:imageControl.IsHitTestVisible = $false
 $script:window.Content = $script:imageControl
 $script:window.Add_MouseLeftButtonDown({
   if ($script:currentShowId -eq $null) { return }
-  if ($script:currentShow -and $script:currentShow.clickable -ne $true) { return }
-  $id = [string]$script:currentShowId
-  $now = [DateTime]::UtcNow.Ticks
-  if ($script:lastClick.ContainsKey($id)) {
-    $elapsed = [TimeSpan]::FromTicks($now - $script:lastClick[$id])
-    $isBlocking = $false
-    if ($script:currentShow -and ($script:currentShow.type -eq 'approval' -or $script:currentShow.type -eq 'question')) { $isBlocking = $true }
-    if (-not $isBlocking -and $elapsed.TotalSeconds -lt 1.5) { return }
-  }
-  $script:lastClick[$id] = $now
-  Send-Event 'clicked' @{ id = $id }
+  if (-not [DesktopPetProtocol]::Clickable) { return }
+  # The host debounces clicks for the lifetime of the signal, including rotations.
+  Send-Event 'clicked' @{ id = [string]$script:currentShowId }
 })
 
 $script:window.Add_SourceInitialized({
