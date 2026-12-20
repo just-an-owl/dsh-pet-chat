@@ -14,8 +14,14 @@ Desktop Pet (`dsh-pet-chat`) is a DeepSeek Harness Web plugin for Windows. It dr
 
 1. Install the bundle from **Plugins → Add plugin** with the package directory.
 2. Open **Settings → Desktop Pet** and enable the plugin if needed.
-3. Upload PNG, JPEG, or GIF files (up to 10 MiB, 4096×4096, GIF ≤ 300 frames and a 64M total decoded-pixel budget). Sprite sheets are single-row sheets: `frameWidth × frameCount ≤ image width`, `frameHeight ≤ image height`, `fps` 1–60.
+3. Under **Pictures → Upload pictures**, select 1–50 PNG, JPEG, or GIF files. Keep the panel open while they upload. Limits per file: 10 MiB, 4096×4096, GIF ≤ 300 frames and a 64M total decoded-pixel budget. Sprite sheets are single-row sheets: `frameWidth × frameCount ≤ image width`, `frameHeight ≤ image height`, `fps` 1–60.
 4. Optionally attach pictures to `finished`, `question`, `approval`, `error`, and `waiting`. Without a binding, the built-in placeholder is used.
+
+## Upload results
+
+The panel sends one file at a time and shows progress by file. Selecting more than 50 files sends none. A rejected file does not stop the remaining uploads. Expand the summary to see filenames, duplicates, and reasons for failures. **Unconfirmed** means that the panel could not verify the outcome; the server may have saved the file before the connection failed.
+
+Retrying sends all selected files again. Identical content keeps the original name and does not create another copy. Different images can share a filename. Closing the panel stops the remaining uploads but does not roll back saved files.
 
 ## Behavior notes
 

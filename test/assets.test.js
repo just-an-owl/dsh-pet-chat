@@ -105,9 +105,14 @@ test('AssetStore dedupes by hash and GC removes orphans', async () => {
     await writeFile(join(dir, `${'a'.repeat(64)}.png`), png)
     const reloaded = new AssetStore({ dir, placeholderPath: join(dir, 'placeholder.png') })
     await reloaded.load()
+    const repeat = await reloaded.storeBytes(png, 'renamed.png')
+    assert.equal(repeat.duplicate, true)
+    const other = await reloaded.storeBytes(pngBytes(3, 2), 'first.png')
+    assert.notEqual(other.asset.id, first.asset.id)
     const snapshot = reloaded.snapshot()
-    assert.ok(snapshot.assets[first.asset.id])
-    assert.equal(Object.keys(snapshot.assets).length, 1)
+    assert.equal(snapshot.names[first.asset.id], 'first.png')
+    assert.equal(snapshot.names[other.asset.id], 'first.png')
+    assert.deepEqual(Object.keys(snapshot.assets).sort(), [first.asset.id, other.asset.id].sort())
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

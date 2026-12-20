@@ -6,6 +6,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const { useCallback, useEffect, useMemo, useRef, useState } = React
     const API = '/api/desktop-pet'
+    const MAX_UPLOAD_FILES = 50
     const SIGNALS = ['finished', 'question', 'approval', 'error', 'waiting']
     const CORNERS = ['bottom-right', 'bottom-left', 'top-right', 'top-left']
     const MODES = ['auto', 'untilAck']
@@ -41,7 +42,13 @@ window.__ModuleLoader__.load({
       'field.restartBackoff': 'Паузы перезапуска (через запятую)',
       'action.save': 'Сохранить',
       'action.saved': 'Сохранено',
-      'action.upload': 'Загрузить картинку',
+      'action.upload': 'Загрузить картинки',
+      'label.uploadProgress': 'Обработано',
+      'label.of': 'из',
+      'msg.rejected': 'Отклонено',
+      'msg.unconfirmed': 'Нет подтверждения',
+      'err.uploadLimit': 'Слишком много файлов. Выберите не более',
+      'err.uploadResponse': 'Сервер не подтвердил результат загрузки',
       'action.delete': 'Удалить',
       'action.retry': 'Повторить запуск',
       'action.hide': 'Скрыть на 10 мин',
@@ -79,7 +86,6 @@ window.__ModuleLoader__.load({
       'hint.restoreZero': 'Отложенные waiting не восстановятся после перезапуска.',
       'err.load': 'Не удалось загрузить настройки',
       'err.saved': 'Сохранение отклонено',
-      'err.upload': 'Загрузка отклонена',
       'err.testActive': 'Идёт реальный показ — тест недоступен',
       'stage.showing': 'показан',
       'stage.suppressed': 'подавлен',
@@ -115,7 +121,13 @@ window.__ModuleLoader__.load({
       'field.restartBackoff': 'Restart delays (comma-separated)',
       'action.save': 'Save',
       'action.saved': 'Saved',
-      'action.upload': 'Upload image',
+      'action.upload': 'Upload pictures',
+      'label.uploadProgress': 'Processed',
+      'label.of': 'of',
+      'msg.rejected': 'Rejected',
+      'msg.unconfirmed': 'Unconfirmed',
+      'err.uploadLimit': 'Too many files. Select at most',
+      'err.uploadResponse': 'The server did not confirm the upload result',
       'action.delete': 'Delete',
       'action.retry': 'Retry launch',
       'action.hide': 'Hide 10 min',
@@ -153,7 +165,6 @@ window.__ModuleLoader__.load({
       'hint.restoreZero': 'Deferred waiting questions will not be restored after a restart.',
       'err.load': 'Failed to load settings',
       'err.saved': 'Save rejected',
-      'err.upload': 'Upload rejected',
       'err.testActive': 'A real show is active — test unavailable',
       'stage.showing': 'shown',
       'stage.suppressed': 'suppressed',
@@ -321,7 +332,35 @@ window.__ModuleLoader__.load({
       return props.text ? h('div', { style: styles.error, role: 'alert' }, props.text) : null
     }
 
-    function usePanelData() {
+    function UploadStatus({ batch }) {
+      if (!batch) return null
+      if (batch.tooMany) return h(ErrorLine, { text: `${t('err.uploadLimit')} ${MAX_UPLOAD_FILES}.` })
+      const { results, done, total } = batch
+      if (!results) {
+        return h('div', { role: 'status' },
+          `${t('label.uploadProgress')}: ${done} ${t('label.of')} ${total}`,
+          h('progress', { style: { display: 'block', width: '100%' }, value: done, max: total }))
+      }
+      const counts = { uploaded: 0, existing: 0, rejected: 0, unconfirmed: 0 }
+      for (const result of results) counts[result.status]++
+      const describe = ({ name, status, error }) => `${name} — ${t('msg.' + status)}${error ? ': ' + error : ''}`
+      if (results.length === 1) {
+        const [result] = results
+        if (result.error) return h(ErrorLine, { text: describe(result) })
+        return h('div', { role: 'status' }, t('msg.' + result.status))
+      }
+      const summary = Object.entries(counts)
+        .filter(([status, count]) => status !== 'unconfirmed' || count > 0)
+        .map(([status, count]) => `${t('msg.' + status)}: ${count}`).join(' · ')
+      return h('details', { open: counts.rejected + counts.unconfirmed > 0 },
+        h('summary', { style: { cursor: 'pointer' } }, h('span', { role: 'status' }, summary)),
+        h('ol', { style: { maxHeight: '220px', overflowY: 'auto', overflowWrap: 'anywhere' } },
+          results.map((result, index) => h('li', {
+            key: index, style: result.error ? styles.error : undefined,
+          }, describe(result)))))
+    }
+
+    function usePanelData(busy) {
       const [state, setState] = useState({ status: 'loading', data: null, assets: null, error: null })
       const pending = useRef(null)
       const reload = useCallback(async (catalog) => {
@@ -344,19 +383,26 @@ window.__ModuleLoader__.load({
       }, [])
       useEffect(() => {
         void reload()
+        return () => pending.current?.abort()
+      }, [reload])
+      useEffect(() => {
+        if (busy) return
         const timer = setInterval(() => {
           if (!pending.current) void reload()
         }, 3000)
-        return () => { clearInterval(timer); pending.current?.abort() }
-      }, [reload])
+        return () => clearInterval(timer)
+      }, [busy, reload])
       return { state, reload }
     }
 
     function DesktopPetPanel() {
-      const { state, reload } = usePanelData()
+      const [busy, setBusy] = useState(false)
+      const { state, reload } = usePanelData(busy)
       const [draft, setDraft] = useState(null)
       const [notice, setNotice] = useState(null)
-      const [busy, setBusy] = useState(false)
+      const [batch, setBatch] = useState(null)
+      const uploadRef = useRef(null)
+      useEffect(() => () => uploadRef.current?.abort(), [])
       const [error, setError] = useState(null)
       const [expanded, setExpanded] = useState(null)
       const [confirmHost, setConfirmHost] = useState(false)
@@ -408,26 +454,59 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const upload = async (file) => {
-        if (file === undefined || file === null) return
-        setBusy(true)
+      const uploadMany = async (input) => {
+        if (busy || !input.files?.length) return
+        setNotice(null)
         setError(null)
+        if (input.files.length > MAX_UPLOAD_FILES) {
+          input.value = ''
+          setBatch({ tooMany: true })
+          return
+        }
+        const files = Array.from(input.files)
+        input.value = ''
+        const controller = new AbortController()
+        uploadRef.current = controller
+        const results = []
+        const total = files.length
+        setBusy(true)
+        setBatch({ done: 0, total })
+        let catalog
         try {
-          const form = new FormData()
-          form.append('file', file, file.name)
-          const response = await fetch(resolveApi(API + '/assets/upload'), {
-            method: 'POST',
-            headers: { 'x-desktop-pet': '1' },
-            body: form,
-          })
-          const body = await readJson(response)
-          setNotice(body.duplicate === true ? t('msg.existing') : t('msg.uploaded'))
-          await reload(body)
-        } catch (err) {
-          setError(`${t('err.upload')}: ${String(err.message || err)}`)
+          // Keep one file in flight. Each successful POST includes the current catalog.
+          for (const file of files) {
+            let response
+            try {
+              const form = new FormData()
+              form.append('file', file, file.name)
+              response = await fetch(resolveApi(API + '/assets/upload'), {
+                method: 'POST',
+                headers: { 'x-desktop-pet': '1' },
+                body: form,
+                signal: controller.signal,
+              })
+              const body = await readJson(response)
+              if (typeof body.duplicate !== 'boolean') throw new Error(t('err.uploadResponse'))
+              results.push({ name: file.name, status: body.duplicate ? 'existing' : 'uploaded' })
+              catalog = body
+            } catch (err) {
+              if (controller.signal.aborted) return
+              // A lost response does not imply the server discarded the file.
+              const rejected = response?.status >= 400 && response.status < 500
+              results.push({
+                name: file.name, status: rejected ? 'rejected' : 'unconfirmed',
+                error: String(err.message || err),
+              })
+              if (!rejected) catalog = undefined
+            }
+            if (controller.signal.aborted) return
+            setBatch({ done: results.length, total })
+          }
+          setBatch({ results })
+          await reload(catalog)
         } finally {
-          setBusy(false)
-          if (fileRef.current) fileRef.current.value = ''
+          uploadRef.current = null
+          if (!controller.signal.aborted) setBusy(false)
         }
       }
 
@@ -621,13 +700,15 @@ window.__ModuleLoader__.load({
               type: 'file',
               accept: 'image/png,image/jpeg,image/gif',
               style: { display: 'none' },
-              onChange: e => upload(e.target.files?.[0]),
+              multiple: true,
+              onChange: e => uploadMany(e.currentTarget),
             }),
             h('button', {
               style: { ...styles.button, ...(busy ? styles.buttonDisabled : {}) },
               disabled: busy,
               onClick: () => fileRef.current?.click(),
             }, t('action.upload')))),
+        h(UploadStatus, { batch }),
         assetList.length === 0
           ? h('span', { style: styles.hint }, t('label.assetsEmpty'))
           : h('div', { style: styles.grid }, assetCards))
@@ -746,7 +827,7 @@ window.__ModuleLoader__.load({
             ? h('div', { style: styles.hint }, t('label.noSignals'))
             : signalRows))
 
-      return h('div', { style: styles.root },
+      return h('fieldset', { disabled: busy, style: { ...styles.root, border: 0, margin: 0, minWidth: 0 } },
         h('div', { style: styles.row },
           h('strong', null, t('entry.label')),
           h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
@@ -757,6 +838,7 @@ window.__ModuleLoader__.load({
               onClick: save,
             }, t('action.save')))),
         h(ErrorLine, { text: error }),
+        h(ErrorLine, { text: state.error ? `${t('err.load')}: ${state.error}` : null }),
         state.data?.error ? h(ErrorLine, { text: `${t('label.error')}: ${state.data.error}` }) : null,
         generalSection,
         behaviorSection,

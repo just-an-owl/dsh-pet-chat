@@ -215,7 +215,8 @@ export class AssetStore {
       for (const [id, asset] of Object.entries(parsed.assets)) {
         if (!/^[a-f0-9]{64}$/.test(id) || typeof asset?.file !== 'string') continue
         this.assets[id] = asset
-        if (typeof asset.name === 'string') this.names[id] = asset.name
+        const name = parsed.names?.[id] ?? asset.name
+        if (typeof name === 'string') this.names[id] = name
       }
     }
     await this.gc()
@@ -337,6 +338,7 @@ export class AssetStore {
         await this.writeIndex()
       } catch (error) {
         delete this.assets[id]
+        delete this.names[id]
         await safeUnlink(join(this.dir, file))
         throw error
       }
@@ -351,12 +353,14 @@ export class AssetStore {
       const asset = this.assets[id]
       if (asset === undefined) throw new AssetError('ассет не найден', 'not-found')
       if (isBound(id)) throw new AssetError('ассет используется в привязке; сначала снимите привязку', 'bound')
+      const name = this.names[id]
       delete this.assets[id]
       delete this.names[id]
       try {
         await this.writeIndex()
       } catch (error) {
         this.assets[id] = asset
+        if (name !== undefined) this.names[id] = name
         throw error
       }
       await unlinkWithRetry(join(this.dir, asset.file))

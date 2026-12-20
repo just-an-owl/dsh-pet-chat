@@ -37,7 +37,11 @@ You need an interactive Windows desktop, Windows PowerShell with WPF support, De
 
 ## Custom images
 
-Under **Pictures**, click **Upload image**. Open **Picture bindings**, choose an event, and select the images to use. If you select more than one, choose **Cycle** to show them in order or **Random** to pick one at random. Choose an animation type and save your settings.
+Under **Pictures**, click **Upload pictures** and select up to 50 files at a time. Files are sent one at a time. If one file is rejected, the rest will still be processed. Keep the panel open until the upload finishes.
+
+Expand the summary to see the result for each file. **Unconfirmed** means the outcome is unknown, for example because the connection dropped before the response arrived. You can select the same files again: identical content is stored only once, even under different filenames.
+
+Open **Picture bindings**, choose an event, and select the images to use. If you select more than one, choose **Cycle** to show them in order or **Random** to pick one at random. Choose an animation type and save your settings.
 
 | Property | Limit |
 | --- | --- |
